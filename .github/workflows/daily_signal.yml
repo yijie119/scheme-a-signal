@@ -1,13 +1,13 @@
-name: Daily Scheme A Signal & Pages Deploy (07:30 JST)
+name: Daily Scheme A Signal & Pages Deploy (06:37 JST)
 
 on:
   push:
     branches: ["main"]
   schedule:
-    # Mon-Fri 07:30 JST = Sun-Thu 22:30 UTC (after US close, 90 min before Tokyo open)
-    - cron: '30 22 * * 0-4'
-    # Backup refresh Mon-Fri 08:15 JST = Sun-Thu 23:15 UTC
-    - cron: '15 23 * * 0-4'
+    # Mon-Fri 06:37 JST = Sun-Thu 21:37 UTC (after US close year-round, off-peak minute)
+    - cron: '37 21 * * 0-4'
+    # Backup refresh Mon-Fri 07:17 JST = Sun-Thu 22:17 UTC
+    - cron: '17 22 * * 0-4'
   workflow_dispatch:
     inputs:
       asof:
