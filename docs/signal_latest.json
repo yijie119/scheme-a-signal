@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at_jst": "2026-12-18 09:56 JST",
+  "generated_at_jst": "2026-12-18 10:29 JST",
   "asof_date": "2026-12-18",
   "data_source": "yahoo_live",
   "last_tokyo_date": "2026-12-17",
@@ -73,29 +73,29 @@
   },
   "latest_prices": {
     "1579": {
-      "price": 618.2,
+      "price": 613.5,
       "date": "2026-12-18",
-      "chg_1d": 0.04004
+      "chg_1d": 0.032133
     },
     "1458": {
-      "price": 68400.0,
+      "price": 67870.0,
       "date": "2026-12-18",
-      "chg_1d": 0.039672
+      "chg_1d": 0.031616
     },
     "1321": {
-      "price": 634.2,
+      "price": 631.6,
       "date": "2026-12-18",
-      "chg_1d": 0.02027
+      "chg_1d": 0.016088
     },
     "1545": {
-      "price": 221.9,
+      "price": 221.0,
       "date": "2026-12-18",
-      "chg_1d": 0.019293
+      "chg_1d": 0.015158
     },
     "314A": {
-      "price": 281.9,
+      "price": 282.2,
       "date": "2026-12-18",
-      "chg_1d": -0.001063
+      "chg_1d": 0.0
     }
   },
   "presets": {
