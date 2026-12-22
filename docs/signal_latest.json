@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "generated_at_jst": "2026-12-21 10:14 JST",
-  "asof_date": "2026-12-21",
+  "generated_at_jst": "2026-12-22 11:50 JST",
+  "asof_date": "2026-12-22",
   "data_source": "yahoo_live",
   "last_tokyo_date": "2026-12-18",
-  "last_us_date": "2026-12-18",
+  "last_us_date": "2026-12-21",
   "calendar": {
     "cur_month": "2026-12",
     "today_td_num": 15,
     "is_tse_open_today": true,
-    "today_weekday": "周一",
+    "today_weekday": "周二",
     "is_tranche_a_day": false,
     "is_tranche_b_day": false,
     "tranche_b_label": "2026-12 第10交易日收盘 (本月切片B)"
@@ -73,29 +73,29 @@
   },
   "latest_prices": {
     "1579": {
-      "price": 619.9,
-      "date": "2026-12-21",
-      "chg_1d": 0.019572
+      "price": 629.9,
+      "date": "2026-12-22",
+      "chg_1d": 0.03602
     },
     "1458": {
-      "price": 68630.0,
-      "date": "2026-12-21",
-      "chg_1d": 0.020217
+      "price": 69700.0,
+      "date": "2026-12-22",
+      "chg_1d": 0.036123
     },
     "1321": {
-      "price": 635.0,
-      "date": "2026-12-21",
-      "chg_1d": 0.00986
+      "price": 640.2,
+      "date": "2026-12-22",
+      "chg_1d": 0.01813
     },
     "1545": {
-      "price": 226.8,
-      "date": "2026-12-21",
-      "chg_1d": 0.029973
+      "price": 227.2,
+      "date": "2026-12-22",
+      "chg_1d": 0.031789
     },
     "314A": {
-      "price": 281.9,
-      "date": "2026-12-21",
-      "chg_1d": 0.008587
+      "price": 276.7,
+      "date": "2026-12-22",
+      "chg_1d": -0.010018
     }
   },
   "presets": {
@@ -110,11 +110,11 @@
       "is_rebal_today": false,
       "next_rebal": {
         "is_tse_open_today": true,
-        "today_weekday": "周一",
+        "today_weekday": "周二",
         "next_rebal_date": "2027-01-04",
         "next_rebal_weekday": "周一",
         "next_rebal_label": "切片 A（下月第1交易日）",
-        "trading_days_until_next": 8
+        "trading_days_until_next": 7
       },
       "target_weights": {
         "1579": 0.0,
@@ -224,11 +224,11 @@
       "is_rebal_today": false,
       "next_rebal": {
         "is_tse_open_today": true,
-        "today_weekday": "周一",
+        "today_weekday": "周二",
         "next_rebal_date": "2027-01-04",
         "next_rebal_weekday": "周一",
         "next_rebal_label": "切片 A（下月第1交易日）",
-        "trading_days_until_next": 8
+        "trading_days_until_next": 7
       },
       "target_weights": {
         "1458": 0.0,
@@ -338,11 +338,11 @@
       "is_rebal_today": false,
       "next_rebal": {
         "is_tse_open_today": true,
-        "today_weekday": "周一",
+        "today_weekday": "周二",
         "next_rebal_date": "2027-01-04",
         "next_rebal_weekday": "周一",
         "next_rebal_label": "月度调仓（下月第1交易日）",
-        "trading_days_until_next": 8
+        "trading_days_until_next": 7
       },
       "target_weights": {
         "1321": 0.5,
