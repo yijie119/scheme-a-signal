@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -196,9 +197,17 @@ def compute_next_rebal_info(asof_date: date, mode: str) -> dict:
 def _fetch_one_yf(symbol: str, start: str, end: str) -> pd.DataFrame:
     import yfinance as yf
 
-    df = yf.Ticker(symbol).history(start=start, end=end, interval="1d", auto_adjust=False, actions=True)
-    if df is None or df.empty:
-        raise RuntimeError(f"Yahoo Finance 返回空数据: {symbol}")
+    for attempt in range(3):
+        try:
+            df = yf.Ticker(symbol).history(start=start, end=end, interval="1d", auto_adjust=False, actions=True)
+            if df is not None and not df.empty:
+                break
+            err: Exception | None = None
+        except Exception as e:  # network or rate limit: retry, then report
+            err = e
+        if attempt == 2:
+            raise RuntimeError(f"Yahoo Finance 返回空数据: {symbol}") from err
+        time.sleep(5 * (attempt + 1))
     idx = pd.to_datetime(df.index)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
@@ -454,14 +463,18 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime |
     fetch_hourly = None if offline_raw_dir is not None else (lambda code: _fetch_hourly_closes(symbols[code][0]))
     recent = closed_cal[-60:]
     missing_by_code: dict[str, list] = {}
+    repaired_codes: dict[str, list[str]] = {}
     for code in clean_etf:
         s, repaired, missing = repair_missing(code, clean_etf[code], closed_cal, fetch_hourly)
         clean_etf[code] = s
         missing_by_code[code] = missing
         if any(d in recent for d in repaired):
-            warnings.append(f"{code}.T 缺少 {_fmt_days(repaired)} 的日线收盘价，已改用当天最后一根小时线。")
+            repaired_codes.setdefault(_fmt_days(repaired), []).append(code)
         if any(d in recent for d in missing):
             warnings.append(f"{code}.T 缺少 {_fmt_days([d for d in missing if d in recent])} 的收盘价，暂用前一日价格代替。")
+
+    notes = [f"{'/'.join(codes)} 缺少 {ds} 的日线，已用当天最后一根小时线补上（可能与正式收盘价差一两个呼値）"
+             for ds, codes in repaired_codes.items()]
 
     extra = [d for d in clean_etf["1579"].index.intersection(clean_etf["1545"].index)
              if d >= recent[0] and d <= last_closed_tokyo and d not in closed_cal]
@@ -583,6 +596,7 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime |
             if d.weekday() < 5 and not is_tse_trading_day(d)
         ],
         "warnings": warnings,
+        "notes": notes,
         "asset_meta": ASSET_META,
         "latest_prices": latest_prices,
         "presets": presets_out,

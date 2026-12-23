@@ -912,7 +912,7 @@
     }
 
     $("metaDates").textContent = `东京收盘: ${signalData.last_tokyo_date} | 美盘收盘: ${signalData.last_us_date}`;
-    $("metaUpdated").textContent = `更新: ${signalData.generated_at_jst}`;
+    $("metaUpdated").textContent = `更新: ${signalData.generated_at_jst}` + (signalData.notes || []).map((n) => ` · ${n}`).join("");
 
     // Warnings & staleness
     const danger = [...st.blockers.map((x) => `⛔ ${x}，请先不要下单`), ...(signalData.warnings || []).map((x) => `⚠️ ${x}`)];
