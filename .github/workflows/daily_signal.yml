@@ -1,13 +1,18 @@
-name: Daily Scheme A Signal & Pages Deploy (06:37 JST)
+name: Daily Scheme A Signal & Pages Deploy
 
 on:
   push:
     branches: ["main"]
   schedule:
-    # Mon-Fri 06:37 JST = Sun-Thu 21:37 UTC (after US close year-round, off-peak minute)
-    - cron: '37 21 * * 0-4'
-    # Backup refresh Mon-Fri 07:17 JST = Sun-Thu 22:17 UTC
-    - cron: '17 22 * * 0-4'
+    # GitHub often starts cron jobs hours late (06:37 JST runs have started as late as 00:37 the next
+    # day), so the same work is scheduled several times. Times below are JST; cron itself is UTC.
+    # Rebalance-day insurance: early runs, which wait for the US close. Skipped on other nights.
+    - cron: '23 16 * * 0-4'   # 01:23
+    - cron: '41 18 * * 0-4'   # 03:41
+    # Every Tokyo trading day.
+    - cron: '17 21 * * 0-4'   # 06:17
+    - cron: '47 21 * * 0-4'   # 06:47
+    - cron: '27 22 * * 0-4'   # 07:27
   workflow_dispatch:
     inputs:
       asof:
@@ -16,20 +21,51 @@ on:
         default: ''
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages-deploy"
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-  update-and-build:
+  # Separate from the build so that a waiting run never blocks a push or a manual run.
+  gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      run: ${{ steps.decide.outputs.run || 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'schedule'
+      - uses: actions/setup-python@v5
+        if: github.event_name == 'schedule'
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - if: github.event_name == 'schedule'
+        run: pip install -r requirements.txt
+      - id: decide
+        if: github.event_name == 'schedule'
+        run: python scripts/schedule_gate.py
+      - if: github.event_name == 'schedule' && steps.decide.outputs.wait != '0'
+        env:
+          WAIT: ${{ steps.decide.outputs.wait }}
+        run: sleep "$WAIT"
+
+  update-and-build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    concurrency:
+      group: signal-build
+      cancel-in-progress: false
+    outputs:
+      blocked: ${{ steps.check.outputs.blocked }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -44,40 +80,22 @@ jobs:
         env:
           INPUT_ASOF: ${{ github.event.inputs.asof }}
         run: |
+          cp docs/signal_latest.json "$RUNNER_TEMP/previous.json" || true
           if [ -n "$INPUT_ASOF" ]; then
             python scripts/update_signal.py --asof "$INPUT_ASOF" --out docs/signal_latest.json
           else
             python scripts/update_signal.py --out docs/signal_latest.json
           fi
 
-      - name: Optional rebalance-day webhook notification
-        if: env.NOTIFY_WEBHOOK != '' && github.event_name != 'push'
+      - name: Notify on rebalance day or data problem
+        continue-on-error: true
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
           PAGES_URL: ${{ secrets.PAGES_URL }}
-        run: |
-          python - <<'PY'
-          import json, os, urllib.request
-          data = json.load(open("docs/signal_latest.json", encoding="utf-8"))
-          p = data["presets"]["A_1579"]
-          if p["is_rebal_today"] or data["warnings"]:
-              w = ", ".join(f"{k}:{v*100:.1f}%" for k, v in p["target_weights"].items())
-              tag = "切片A" if data["calendar"]["is_tranche_a_day"] else "切片B"
-              msg = f"【方案A {tag} 调仓日】{data['asof_date']}\n目标仓位: {w}, 现金:{p['target_cash']*100:.1f}%"
-              if data["warnings"]:
-                  msg += "\n⚠️ " + " | ".join(data["warnings"])
-              if os.environ.get("PAGES_URL"):
-                  msg += f"\n打开手机计算器: {os.environ['PAGES_URL']}"
-              payload = json.dumps({"content": msg, "text": msg, "msgtype": "text", "title": "方案A 调仓提醒"}).encode("utf-8")
-              req = urllib.request.Request(os.environ["NOTIFY_WEBHOOK"], data=payload, headers={"Content-Type": "application/json"})
-              urllib.request.urlopen(req, timeout=15)
-              print("Sent rebalance notification.")
-          else:
-              print("Not a rebalance day; skipped notification.")
-          PY
+        run: python scripts/notify.py --current docs/signal_latest.json --previous "$RUNNER_TEMP/previous.json"
 
       - name: Commit updated signal_latest.json to main
-        if: github.event_name != 'push'
+        if: github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -86,8 +104,17 @@ jobs:
             echo "No changes to commit."
           else
             git commit -m "chore: update Scheme A signal ($(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M JST'))"
-            git push
+            git push || (git pull --rebase origin main && git push)
           fi
+
+      - name: Check whether the signal may be traded
+        id: check
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          p = json.load(open("docs/signal_latest.json", encoding="utf-8"))["presets"]["A_1579"]
+          print("blocked=" + ("true" if p["is_rebal_today"] and p["blockers"] else "false"))
+          PY
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -98,12 +125,29 @@ jobs:
           path: './docs'
 
   deploy-pages:
+    needs: update-and-build
+    if: needs.update-and-build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: update-and-build
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # The page is already deployed (it shows the problem). Failing here makes GitHub e-mail the owner.
+  alert-blocked:
+    needs: [update-and-build, deploy-pages]
+    if: needs.update-and-build.outputs.blocked == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::调仓日信号数据不完整，请先不要下单。详情见网页红色提示。"
+          exit 1

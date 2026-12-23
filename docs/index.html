@@ -769,7 +769,7 @@
     </div>
 
     <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:10px;font-size:12px;color:#1e3a8a;margin-bottom:12px;">
-      <strong>🔒 隐私说明：</strong>你的持仓和现金默认仅保存在本设备浏览器里，绝不进入公开仓库。如需三端同步，可用下方<strong>状态码复制</strong>或绑定你自己的<strong>GitHub 私有 Gist</strong>。
+      <strong>🔒 隐私说明：</strong>你的持仓和现金默认仅保存在本设备浏览器里，绝不进入公开仓库。如需三端同步，可用下方<strong>状态码复制</strong>或绑定你自己的<strong>GitHub Secret Gist</strong>（不公开列出，但未加密）。
     </div>
 
     <div style="font-weight:800;font-size:13.5px;margin-bottom:6px;">方式一：1 秒状态码复制（免配置）</div>
@@ -781,7 +781,7 @@
 
     <div style="border-top:1px solid #e2e8f0;padding-top:12px;">
       <div style="font-weight:800;font-size:13.5px;margin-bottom:6px;">方式二：GitHub 私有 Gist 自动云同步</div>
-      <p class="small-muted" style="margin:0 0 8px;">在 GitHub 生成仅勾选 <code>gist</code> 权限的 Classic Token，填入下方即可在手机 / Mac / Win 之间加密私有同步（Token 仅存本机，直连 api.github.com）。</p>
+      <p class="small-muted" style="margin:0 0 8px;">在 GitHub 生成仅勾选 <code>gist</code> 权限的 Classic Token，填入下方即可在手机 / Mac / Win 之间同步（Token 仅存本机，直连 api.github.com）。注意：内容<strong>没有加密</strong>。Secret Gist 不会被搜索到，但拿到链接的人都能看到，请不要分享链接。</p>
       <div class="field" style="margin-bottom:8px;">
         <label for="gistToken">GitHub Token (仅需 gist 权限)</label>
         <input id="gistToken" type="password" placeholder="ghp_xxxxxxxxxxxx" style="font-size:13px;" />
@@ -800,10 +800,10 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="logic.js"></script>
 <script>
 (() => {
-  const TAX_RATE = 0.20315;
-  const DRIFT_BAND = 0.08;
+  const { roundTick, jpxEtfTick, fmtSignedPct, planOrders, tradingStatus, jstNow, strayHoldings } = SchemeA;
   const STORE_KEY = "scheme_a_portfolio_v1";
   const SIGNAL_CACHE_KEY = "scheme_a_signal_cache_v1";
   const GIST_CFG_KEY = "scheme_a_gist_cfg_v1";
@@ -825,7 +825,6 @@
   const $ = (id) => document.getElementById(id);
   const fmtInt = (n) => Math.round(n || 0).toLocaleString("en-US");
   const fmtPct = (v, d = 1) => `${(v * 100).toFixed(d)}%`;
-  const fmtSignedPct = (v, d = 1) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(d)}%`;
 
   function showToast(msg) {
     const el = $("toast");
@@ -833,24 +832,6 @@
     el.classList.add("show");
     clearTimeout(el._t);
     el._t = setTimeout(() => el.classList.remove("show"), 2400);
-  }
-
-  function jpxEtfTick(price) {
-    if (price <= 1000) return 0.1;
-    if (price <= 3000) return 0.5;
-    if (price <= 5000) return 1.0;
-    if (price <= 30000) return 5.0;
-    if (price <= 50000) return 10.0;
-    return 20.0;
-  }
-
-  function roundTick(price, dir = "up") {
-    const tick = jpxEtfTick(price);
-    let val;
-    if (dir === "up") val = Math.ceil(price / tick - 1e-9) * tick;
-    else if (dir === "down") val = Math.floor(price / tick + 1e-9) * tick;
-    else val = Math.round(price / tick) * tick;
-    return tick < 1 ? Number(val.toFixed(1)) : Math.round(val);
   }
 
   function fmtPrice(p) {
@@ -881,208 +862,13 @@
     localStorage.setItem(STORE_KEY, JSON.stringify(toSave));
   }
 
-  // ---------- Exact Port of signal_dm_v2.py plan_orders() ----------
-  function planOrders(assets, targetW, prices, positions, avgCosts, cash, isInit, limitPct, deposit) {
-    const meta = signalData.asset_meta;
-    const mktVal = {};
-    let sumVal = 0;
-    for (const a of assets) {
-      mktVal[a] = (positions[a] || 0) * prices[a];
-      sumVal += mktVal[a];
-    }
-    const totalEq = cash + sumVal;
-    const curW = {};
-    let sumTw = 0;
-    for (const a of assets) {
-      curW[a] = totalEq > 0 ? mktVal[a] / totalEq : 0;
-      sumTw += targetW[a] || 0;
-    }
-    const targetCash = Math.max(0, 1 - sumTw);
-
-    const sellOrders = [];
-    const buyCandidates = [];
-    const idleBuySet = new Set();
-    let holdNotes = [];
-
-    let estSellProceeds = 0;
-    let estTaxWithheld = 0;
-    let taxEstimated = false;
-
-    for (const a of assets) {
-      const lot = meta[a].lot;
-      const curQ = Math.round(positions[a] || 0);
-      const tw = targetW[a] || 0;
-      const cw = curW[a];
-      const diffW = tw - cw;
-
-      if (isInit) {
-        if (tw > 1e-6) buyCandidates.push(a);
-        continue;
-      }
-
-      let sellQ = 0;
-      let reason = "";
-      if (tw <= 1e-9 && curQ > 0) {
-        sellQ = curQ;
-        reason = "目标归零 → 强制清仓";
-      } else if (curQ === 0 && tw > 1e-6) {
-        buyCandidates.push(a);
-        continue;
-      } else if (Math.abs(diffW) >= DRIFT_BAND) {
-        if (diffW < 0) {
-          const sellVal = curQ * prices[a] - tw * totalEq;
-          sellQ = Math.min(curQ, Math.floor(sellVal / prices[a] / lot) * lot);
-          reason = `偏离 ${fmtSignedPct(diffW)} (≥8%) → 减仓`;
-        } else {
-          buyCandidates.push(a);
-          continue;
-        }
-      } else {
-        holdNotes.push({ code: a, cw, tw, reason: `偏离 ${fmtSignedPct(diffW)} (<8% 防税损缓冲) → 不动` });
-        continue;
-      }
-
-      if (sellQ > 0) {
-        const gross = sellQ * prices[a];
-        estSellProceeds += gross;
-        let taxHere = 0;
-        const avg = avgCosts[a] || 0;
-        if (avg > 0) {
-          taxEstimated = true;
-          const pnl = sellQ * (prices[a] - avg);
-          if (pnl > 0) {
-            taxHere = pnl * TAX_RATE;
-            estTaxWithheld += taxHere;
-          }
-        }
-        sellOrders.push({
-          code: a,
-          shares: sellQ,
-          lots: Math.round(sellQ / lot),
-          lotUnit: lot,
-          refPx: prices[a],
-          limitPx: roundTick(prices[a] * 0.995, "down"),
-          estGross: gross,
-          estTax: taxHere,
-          reason,
-        });
-      } else {
-        holdNotes.push({ code: a, cw, tw, reason: "差额不足 1 手 → 不动" });
-      }
-    }
-
-    const estCashAfterSell = cash + estSellProceeds - estTaxWithheld;
-    const soldMap = {};
-    for (const o of sellOrders) soldMap[o.code] = o.shares;
-    let remVal = 0;
-    for (const a of assets) remVal += ((positions[a] || 0) - (soldMap[a] || 0)) * prices[a];
-    const eqAfterSell = estCashAfterSell + remVal;
-
-    // Smart Idle-Cash / Flexible Deposit Top-Up (BUY-ONLY, never sells winners)
-    const excessCash = Math.max(0, estCashAfterSell - targetCash * eqAfterSell);
-    const excessCashW = eqAfterSell > 0 ? excessCash / eqAfterSell : 0;
-    const deployIdle = !isInit && (
-      (deposit > 0 && excessCash >= 10000) ||
-      (excessCashW >= 0.03 && excessCash >= 20000)
-    );
-    if (deployIdle) {
-      const promoted = new Set();
-      for (const a of assets) {
-        if (buyCandidates.includes(a) || soldMap[a]) continue;
-        if ((targetW[a] || 0) > 1e-6 && ((targetW[a] || 0) * eqAfterSell - (positions[a] || 0) * prices[a]) > 0) {
-          buyCandidates.push(a);
-          idleBuySet.add(a);
-          promoted.add(a);
-        }
-      }
-      if (promoted.size > 0) holdNotes = holdNotes.filter((h) => !promoted.has(h.code));
-    }
-
-    const buyOrders = [];
-    if (buyCandidates.length > 0 && estCashAfterSell > 0) {
-      const desired = [];
-      for (const a of buyCandidates) {
-        const curVal = (positions[a] || 0) * prices[a];
-        const want = Math.max(0, (targetW[a] || 0) * eqAfterSell - curVal);
-        if (want > 0) desired.push({ code: a, want });
-      }
-
-      const pureIdleMode = idleBuySet.size > 0 && idleBuySet.size === buyCandidates.length && targetCash > 1e-6;
-      const totWant = desired.reduce((s, d) => s + d.want, 0);
-      const totLockNeeded = desired.reduce((s, d) => s + d.want * (1 + limitPct), 0);
-      let scale = totLockNeeded > 0 ? Math.min(1, estCashAfterSell / totLockNeeded) : 0;
-      if (pureIdleMode && totWant > 0) scale = Math.min(scale, excessCash / totWant);
-
-      let remCash = estCashAfterSell;
-      desired.sort((x, y) => meta[y.code].lot * prices[y.code] - meta[x.code].lot * prices[x.code]);
-
-      for (const { code: a, want } of desired) {
-        const lot = meta[a].lot;
-        const buyLimit = roundTick(prices[a] * (1 + limitPct), "up");
-        let buyQ;
-        if (pureIdleMode) {
-          const maxByWant = Math.floor((want * scale) / (prices[a] * lot)) * lot;
-          const maxByLock = Math.floor(remCash / (buyLimit * lot)) * lot;
-          buyQ = Math.min(maxByWant, maxByLock);
-        } else {
-          const allocBudget = Math.min(want * scale, remCash);
-          buyQ = Math.floor(allocBudget / (buyLimit * lot)) * lot;
-        }
-        if (buyQ > 0) {
-          const estCost = buyQ * prices[a];
-          const lockCost = buyQ * buyLimit;
-          remCash -= lockCost;
-          let reason;
-          if (isInit) reason = "首次建仓";
-          else if ((positions[a] || 0) === 0) reason = "新入选 → 建仓";
-          else if (idleBuySet.has(a)) reason = "新入金/超额现金顺买（不卖旧仓省税）";
-          else reason = `偏离 ${fmtSignedPct((targetW[a] || 0) - curW[a])} (≥8%) → 加仓`;
-
-          buyOrders.push({
-            code: a,
-            shares: buyQ,
-            lots: Math.round(buyQ / lot),
-            lotUnit: lot,
-            refPx: prices[a],
-            limitPx: buyLimit,
-            estCost,
-            lockCost,
-            reason,
-          });
-        } else {
-          holdNotes.push({ code: a, cw: curW[a], tw: targetW[a] || 0, reason: "可用资金或差额不足 1 手 → 暂不买" });
-        }
-      }
-    }
-
-    const projPos = {};
-    for (const a of assets) projPos[a] = Math.round(positions[a] || 0);
-    for (const o of sellOrders) projPos[o.code] -= o.shares;
-    for (const o of buyOrders) projPos[o.code] += o.shares;
-    const projCash = estCashAfterSell - buyOrders.reduce((s, o) => s + o.estCost, 0);
-    let projEq = projCash;
-    for (const a of assets) projEq += projPos[a] * prices[a];
-    const projW = {};
-    for (const a of assets) projW[a] = projEq > 0 ? (projPos[a] * prices[a]) / projEq : 0;
-
-    return {
-      totalEq,
-      curW,
-      targetCash,
-      sellOrders,
-      buyOrders,
-      holdNotes,
-      estCashAfterSell,
-      estTaxWithheld,
-      taxEstimated,
-      projCash,
-      projEq,
-      projW,
-      projPos,
-    };
+  // ---------- Rendering ----------
+  function actionsUrl() {
+    const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "yijie119";
+    const repo = location.hostname.endsWith(".github.io") ? location.pathname.split("/")[1] : "scheme-a-signal";
+    return `https://github.com/${owner}/${repo}/actions/workflows/daily_signal.yml`;
   }
 
-  // ---------- Rendering ----------
   function currentPreset() {
     return signalData.presets[state.preset] || signalData.presets.A_1579;
   }
@@ -1103,36 +889,42 @@
     // Hero status banner
     const banner = $("statusBanner");
     banner.className = "status-banner";
-    if (!cal.is_tse_open_today) {
+    const st = tradingStatus(signalData, state.preset);
+    const evLabel = (e) => `切片 ${e.tranche}（${e.tranche === "A" ? "当月第1交易日" : "当月第11交易日"}）`;
+    const nextTxt = st.next ? `下次调仓：${st.next.date} · ${evLabel(st.next)}，还有 ${st.daysUntilNext} 个交易日` : `下次调仓：${p.next_rebal.next_rebal_date}`;
+    const lastTxt = st.last && st.last.date !== st.today ? `上次调仓：${st.last.date} · ${evLabel(st.last)}` : "";
+    if (!st.isOpen) {
       banner.classList.add("closed");
-      $("statusTitle").innerHTML = `<span class="dot amber"></span>今日东证休市 (${signalData.asof_date} ${cal.today_weekday})`;
-      $("statusSub").textContent = `下次调仓：${p.next_rebal.next_rebal_date} (${p.next_rebal.next_rebal_weekday} · ${p.next_rebal.next_rebal_label})`;
-    } else if (p.is_rebal_today) {
+      $("statusTitle").innerHTML = `<span class="dot amber"></span>今日东证休市 (${st.today})`;
+      $("statusSub").textContent = nextTxt;
+    } else if (st.isRebal && !st.signalReady) {
+      banner.classList.add("closed");
+      $("statusTitle").innerHTML = `<span class="dot amber"></span>今日为调仓日 · 切片 ${st.tranche}，但信号还没更新`;
+      $("statusSub").textContent = "先不要按下面的旧目标下单。请点「刷新」，或按提示手动触发更新";
+    } else if (st.isRebal) {
       banner.classList.add("rebal");
-      const tag = cal.is_tranche_a_day ? "切片 A (本月第1交易日)" : "切片 B (本月第11交易日)";
-      $("statusTitle").innerHTML = `<span class="dot green"></span>今日为调仓日 · ${tag}`;
+      $("statusTitle").innerHTML = `<span class="dot green"></span>今日为调仓日 · 切片 ${st.tranche}（当月第${st.tranche === "A" ? 1 : 11}交易日）`;
       $("statusSub").textContent = "请在 09:15–11:00 JST 核对下方清单，严格「先卖后买」";
     } else {
       banner.classList.add("hold");
       $("statusTitle").innerHTML = `<span class="dot blue"></span>今日非调仓日 · 保持持仓不动`;
-      $("statusSub").textContent = `下次调仓：${p.next_rebal.next_rebal_date} (${p.next_rebal.next_rebal_weekday} · ${p.next_rebal.next_rebal_label}，还有 ${p.next_rebal.trading_days_until_next} 个交易日)`;
+      $("statusSub").textContent = [nextTxt, lastTxt].filter(Boolean).join("；");
     }
 
     $("metaDates").textContent = `东京收盘: ${signalData.last_tokyo_date} | 美盘收盘: ${signalData.last_us_date}`;
     $("metaUpdated").textContent = `更新: ${signalData.generated_at_jst}`;
 
     // Warnings & staleness
-    if (signalData.warnings && signalData.warnings.length > 0) {
-      $("alertDanger").innerHTML = "⚠️ " + signalData.warnings.join("<br>⚠️ ");
-      $("alertDanger").classList.add("show");
-    } else {
-      $("alertDanger").classList.remove("show");
-    }
+    const danger = [...st.blockers.map((x) => `⛔ ${x}，请先不要下单`), ...(signalData.warnings || []).map((x) => `⚠️ ${x}`)];
+    const stray = strayHoldings(state.positions, assets);
+    if (stray.length) danger.push(`⚠️ 你还记录着 ${stray.join("、")} 的持仓，但当前版本不交易它：没有计入总权益，也不会生成卖单。`);
+    $("alertDanger").innerHTML = danger.join("<br>");
+    $("alertDanger").classList.toggle("show", danger.length > 0);
 
-    const asofMs = Date.parse(signalData.asof_date + "T00:00:00+09:00");
-    const ageDays = Math.floor((Date.now() - asofMs) / 86400000);
-    if (ageDays >= 4) {
-      $("alertStale").textContent = `提示：当前信号日期为 ${signalData.asof_date}（距今 ${ageDays} 天）。请点击右上角「🔄 刷新」或在 GitHub Actions 手动触发更新。`;
+    // On a quiet day one late session changes nothing, so do not nag about it.
+    const isLate = st.behind >= 2 || !st.signalReady || !st.lastReady;
+    if (isLate || st.calendarEnded) {
+      $("alertStale").innerHTML = `信号日期是 ${signalData.asof_date}，今天是 ${st.today}，还没有更新到最新。GitHub 的定时任务有时会晚几个小时。请先点「🔄 刷新」；如仍未更新，可打开 <a href="${actionsUrl()}" target="_blank" rel="noopener">GitHub Actions</a> 点 Run workflow，约 2 分钟后再刷新。`;
       $("alertStale").classList.add("show");
     } else {
       $("alertStale").classList.remove("show");
@@ -1201,8 +993,8 @@
     for (const a of assets) {
       const m = meta[a];
       const lp = signalData.latest_prices[a];
-      const chgTxt = lp ? fmtSignedPct(lp.chg_1d, 2) : "";
-      const chgCol = lp && lp.chg_1d >= 0 ? "#059669" : "#dc2626";
+      const chgTxt = lp && lp.chg_1d !== null ? fmtSignedPct(lp.chg_1d, 2) : "涨跌不明";
+      const chgCol = !lp || lp.chg_1d === null ? "#94a3b8" : lp.chg_1d >= 0 ? "#059669" : "#dc2626";
       const curPos = state.positions[a] || 0;
       const curPx = livePrices[a] || (lp ? lp.price : 0);
       const curAvg = state.avgCosts[a] || "";
@@ -1282,6 +1074,7 @@
     for (const a of assets) prices[a] = livePrices[a] || signalData.latest_prices[a].price;
 
     const plan = planOrders(
+      signalData.asset_meta,
       assets,
       p.target_weights,
       prices,
@@ -1296,15 +1089,29 @@
 
     $("totalEqText").textContent = `${fmtInt(plan.totalEq)} 円` + (deposit > 0 ? ` (含新入金 +${fmtInt(deposit)})` : "");
 
-    const shouldAct = p.is_rebal_today || isInit || isForce || deposit > 0;
+    const st = tradingStatus(signalData, state.preset);
+    const shouldAct = st.isRebal || isInit || isForce || deposit > 0;
     const box = $("ordersContainer");
     const proj = $("projStrip");
 
+    if (shouldAct && !isForce && (st.blockers.length > 0 || !st.signalReady || !st.lastReady)) {
+      box.innerHTML = `
+        <div class="calm-box" style="background:var(--red-soft);border-color:var(--red-border);color:var(--red);">
+          <div class="big">⛔ 信号未就绪，暂不给出下单清单</div>
+          <div class="sm" style="color:#991b1b;">${st.blockers.length ? "信号日的收盘价不完整。" : "网页上的目标仓位还是上一次的。"}更新后会自动恢复。确实想按现有数据试算，可勾选「非调仓日也试算」。</div>
+        </div>`;
+      proj.style.display = "none";
+      $("orderActionBtns").style.display = "none";
+      return;
+    }
+
     if (!shouldAct) {
+      const mismatch = assets.some((a) => ((state.positions[a] || 0) > 0) !== ((p.target_weights[a] || 0) > 1e-6));
+      const missed = mismatch && st.last ? `<br><strong>注意：持有的品种与目标不一致。如果 ${st.last.date} 的调仓还没做，请勾选「非调仓日也试算」补做。</strong>` : "";
       box.innerHTML = `
         <div class="calm-box">
           <div class="big">✓ 今日非调仓日，安心保持持仓不动</div>
-          <div class="sm">下次调仓：${p.next_rebal.next_rebal_date} (${p.next_rebal.next_rebal_weekday} · ${p.next_rebal.next_rebal_label})<br>如需提前试算或追加本金，可勾选上方「非调仓日也试算」或填入追加金额。</div>
+          <div class="sm">下次调仓：${st.next ? st.next.date : p.next_rebal.next_rebal_date}<br>如需提前试算或追加本金，可勾选上方「非调仓日也试算」或填入追加金额。${missed}</div>
         </div>`;
       proj.style.display = "none";
       $("orderActionBtns").style.display = "none";
@@ -1316,7 +1123,7 @@
       box.innerHTML = `
         <div class="calm-box">
           <div class="big">✓ 本次无需下单！</div>
-          <div class="sm">所有标的权重偏离均在 8% 防税损缓冲内，省下 20.315% 源泉税继续复利。</div>
+          <div class="sm">${assets.every((a) => !(p.target_weights[a] > 0) && !(state.positions[a] > 0)) ? "目标是 100% 日元现金，你也没有持仓。" : "各标的与目标的偏离都在 8% 缓冲内，或差额不足 1 手。"}</div>
         </div>
         ${holdHtml ? `<div class="hold-list num">${holdHtml}</div>` : ""}`;
       proj.style.display = "none";
@@ -1385,9 +1192,18 @@
         }
         const nextCash = Math.max(0, Math.round(plan.estCashAfterSell - deposit));
         state.cash = nextCash;
+        state.logs.push({
+          date: jstNow().date,
+          preset: state.preset,
+          deposit: 0,
+          estimated: true,
+          items: plan.sellOrders.map((o) => ({ side: "SELL", code: o.code, shares: o.shares, price: o.refPx })),
+          cashAfter: nextCash,
+        });
         $("inpCash").value = nextCash;
         saveLocalState();
         renderSignalSection();
+        renderLogs();
         $("inpCash").focus();
         $("inpCash").select();
         showToast("已扣除卖单持仓！请把「当前现金」改为券商实际買付余力");
@@ -1409,7 +1225,7 @@
     }
     $("logList").innerHTML = state.logs.slice().reverse().map((l) => `
       <div class="log-row num">
-        <div class="dt">${l.date} · ${l.preset}${l.deposit > 0 ? ` · 新入金 +${fmtInt(l.deposit)}円` : ""}</div>
+        <div class="dt">${l.date} · ${l.preset}${l.deposit > 0 ? ` · 新入金 +${fmtInt(l.deposit)}円` : ""}${l.estimated ? " · 参考价，非实际成交价" : ""}</div>
         <div>${l.items.map((it) => `${it.side === "SELL" ? "卖" : "买"} ${it.code} ${fmtInt(it.shares)}口 @${fmtPrice(it.price)}円`).join("；")}</div>
         <div class="small-muted">成交后现金：${fmtInt(l.cashAfter)} 円</div>
       </div>`).join("");
@@ -1478,7 +1294,7 @@
 
     if (recorded.length > 0) {
       state.logs.push({
-        date: new Date().toISOString().slice(0, 10),
+        date: jstNow().date,
         preset: state.preset,
         deposit: dep,
         items: recorded,
@@ -1529,7 +1345,7 @@
     gistId = data.id;
     $("gistId").value = gistId;
     saveGistCfg(token, gistId);
-    if (!silent) showToast(`☁️ 已加密上传私有 Gist (${gistId.slice(0, 8)}…)`);
+    if (!silent) showToast(`☁️ 已上传到 Secret Gist (${gistId.slice(0, 8)}…)`);
   }
 
   async function pullFromGist() {
@@ -1559,9 +1375,11 @@
     try {
       const res = await fetch(`signal_latest.json?t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      signalData = await res.json();
+      const fresh = await res.json();
+      const isNew = !signalData || signalData.generated_at_jst !== fresh.generated_at_jst;
+      signalData = fresh;
       localStorage.setItem(SIGNAL_CACHE_KEY, JSON.stringify(signalData));
-      initLivePricesFromSignal();
+      if (isNew) initLivePricesFromSignal(); // keep prices the user has typed in
       renderSignalSection();
       if (forceNet) showToast("🔄 已刷新最新公开信号");
     } catch (err) {
@@ -1696,7 +1514,7 @@
       const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `scheme_a_trades_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `scheme_a_trades_${jstNow().date}.csv`;
       a.click();
     });
     $("btnClearLog").addEventListener("click", () => {
@@ -1715,6 +1533,13 @@
       m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); });
     });
   }
+
+  // An installed PWA can stay open for days: re-check the signal and the date when it is reopened.
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) loadSignal(false);
+  });
 
   // ---------- Boot ----------
   loadLocalState();

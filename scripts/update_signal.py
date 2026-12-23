@@ -66,8 +66,77 @@ def is_tse_trading_day(d: date) -> bool:
         if jpholiday.is_holiday(d):
             return False
     except ImportError:
-        pass
+        if not 2025 <= d.year <= 2028:
+            raise RuntimeError(f"{d.year} 年不在内置休市表内，请先安装 jpholiday。")
     return True
+
+
+def tse_days_between(start: date, end: date) -> list[date]:
+    """Open TSE days in [start, end]."""
+    out, d = [], start
+    while d <= end:
+        if is_tse_trading_day(d):
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    d = date(year, month, 1)
+    return d + timedelta(days=(weekday - d.weekday()) % 7 + 7 * (n - 1))
+
+
+def nyse_holidays(year: int) -> set[date]:
+    """Regular full-day NYSE closures (rule based; ad-hoc closures are not covered)."""
+    from dateutil.easter import easter
+
+    may31 = date(year, 5, 31)
+    out = {
+        _nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3), easter(year) - timedelta(days=2),
+        may31 - timedelta(days=may31.weekday()), _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 11, 3, 4),
+    }
+    for m, dd in ((1, 1), (6, 19), (7, 4), (12, 25)):
+        d = date(year, m, dd)
+        if d.weekday() == 5:
+            if (m, dd) == (1, 1):
+                continue  # NYSE does not observe a Saturday New Year on the prior Friday
+            d -= timedelta(days=1)
+        elif d.weekday() == 6:
+            d += timedelta(days=1)
+        out.add(d)
+    return out
+
+
+def last_nyse_day(on_or_before: date) -> date:
+    d = on_or_before
+    while d.weekday() >= 5 or d in nyse_holidays(d.year):
+        d -= timedelta(days=1)
+    return d
+
+
+def us_close_jst(d: date) -> datetime:
+    """JST moment at which the US cash session dated `d` is over."""
+    from zoneinfo import ZoneInfo
+
+    return datetime(d.year, d.month, d.day, 16, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(JST)
+
+
+def rebalance_schedule(asof_date: date, months_back: int = 1, months_fwd: int = 12) -> list[dict]:
+    """Every rebalance day around `asof_date` with the Tokyo close that its signal must use.
+
+    The web page uses this to decide "is today a rebalance day" from the phone's own clock, so a
+    late or missing workflow run can no longer make a rebalance day look like a quiet day.
+    """
+    out = []
+    base = asof_date.year * 12 + asof_date.month - 1
+    for k in range(base - months_back, base + months_fwd + 1):
+        y, m = divmod(k, 12)
+        days = list_month_tse_days(y, m + 1)
+        py, pm = divmod(k - 1, 12)
+        prev = list_month_tse_days(py, pm + 1)
+        out.append({"date": days[0].isoformat(), "tranche": "A", "signal_date": prev[-1].isoformat()})
+        out.append({"date": days[10].isoformat(), "tranche": "B", "signal_date": days[9].isoformat()})
+    return out
 
 
 def list_month_tse_days(year: int, month: int) -> list[date]:
@@ -138,6 +207,50 @@ def _fetch_one_yf(symbol: str, start: str, end: str) -> pd.DataFrame:
     return df
 
 
+def _fetch_hourly_closes(symbol: str) -> pd.Series:
+    """Last hourly price of each recent Tokyo day; used only to repair missing daily bars."""
+    import yfinance as yf
+
+    df = yf.Ticker(symbol).history(period="1mo", interval="60m", auto_adjust=False)
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    s = df["Close"].dropna()
+    idx = pd.to_datetime(s.index).tz_convert("Asia/Tokyo")
+    # A day counts as finished only if it has a bar starting at 15:00 (close is 15:30).
+    ok = pd.Series(idx.hour, index=idx.tz_localize(None).normalize()).groupby(level=0).max() >= 15
+    last = pd.Series(s.to_numpy(), index=idx.tz_localize(None).normalize()).groupby(level=0).last()
+    return last[ok.reindex(last.index)]
+
+
+def valid_closes(s: pd.Series) -> pd.Series:
+    """Drop rows that exist but carry no usable price (Yahoo sometimes returns a null close)."""
+    s = s.astype(float)
+    return s[s.notna() & (s > 0)]
+
+
+def repair_missing(code: str, s: pd.Series, days: pd.DatetimeIndex, fetch_hourly) -> tuple[pd.Series, list, list]:
+    """Return (series, repaired_days, still_missing_days) for expected Tokyo days inside the series span."""
+    want = days[days >= s.index[0]]
+    missing = [d for d in want if d not in s.index]
+    repaired = []
+    if missing and fetch_hourly is not None:
+        try:
+            alt = fetch_hourly(code)
+        except Exception as e:  # the repair is best effort; the gap is reported either way
+            print(f"[WARN] hourly repair failed for {code}: {e}")
+            alt = pd.Series(dtype=float)
+        for d in missing:
+            if d not in alt.index:
+                continue
+            ref = s[s.index < d]
+            px = float(alt.loc[d])
+            if len(ref) and abs(px / float(ref.iloc[-1]) - 1.0) <= 0.25:
+                s.loc[d] = px
+                repaired.append(d)
+        s = s.sort_index()
+    return s, repaired, [d for d in missing if d not in repaired]
+
+
 def _load_one_csv(raw_dir: Path, raw_name: str) -> pd.DataFrame:
     p = raw_dir / f"{raw_name}.csv"
     if not p.exists():
@@ -149,7 +262,7 @@ def _load_one_csv(raw_dir: Path, raw_name: str) -> pd.DataFrame:
 def _sanitize_etf_series(code: str, df: pd.DataFrame) -> tuple[pd.Series, list[str]]:
     """Clean known Yahoo split glitches and warn on any new >25% single-day jump."""
     warnings: list[str] = []
-    s = df["Close"].astype(float).copy()
+    s = valid_closes(df["Close"]).copy()
     if code == "1579":
         for dt in ["2021-03-03", "2021-03-04"]:
             ts = pd.Timestamp(dt)
@@ -278,7 +391,28 @@ def locate_tranche_indices(closed_cal: pd.DatetimeIndex, asof: pd.Timestamp, is_
     }
 
 
-def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
+def _fmt_days(days) -> str:
+    return "、".join(pd.Timestamp(d).strftime("%m-%d") for d in days)
+
+
+def find_blockers(signal_dates: dict[str, date], codes: list[str], missing_by_code: dict[str, list],
+                  foreign: dict[str, pd.Series], foreign_last: dict[str, date]) -> list[str]:
+    """Reasons why a tranche target must not be traded: its own signal-day close is unknown."""
+    out = []
+    for tr, sd in signal_dates.items():
+        ts = pd.Timestamp(sd)
+        for code in codes:
+            if ts in missing_by_code.get(code, []):
+                out.append(f"切片{tr} 的信号日 {sd} 缺少 {code}.T 收盘价")
+        need = last_nyse_day(sd)
+        for name, ser in foreign.items():
+            if foreign_last[name] < need or pd.Timestamp(need) not in ser.index:
+                out.append(f"切片{tr} 的信号日 {sd} 缺少 {name} 在 {need} 的收盘价")
+    return out
+
+
+def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime | None = None) -> dict:
+    now_jst = now or datetime.now(JST)
     asof = pd.Timestamp(asof_date).normalize()
     start_str = (asof - timedelta(days=920)).strftime("%Y-%m-%d")
     end_str = (asof + timedelta(days=2)).strftime("%Y-%m-%d")
@@ -309,25 +443,47 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
         clean_etf[code] = s
         warnings.extend(ws)
 
-    # Reliable Tokyo trading calendar from intersection of core TSE ETFs
-    tokyo_cal = clean_etf["1579"].index.intersection(clean_etf["1545"].index)
-    tokyo_cal = tokyo_cal[tokyo_cal <= asof].sort_values()
-    closed_cal = tokyo_cal[tokyo_cal < asof]
+    # The official TSE calendar, not "whatever rows Yahoo returned", decides how many trading days
+    # have passed. A missing row used to shift the day count and move the tranche dates silently.
+    first = max(clean_etf["1579"].index[0], clean_etf["1545"].index[0])
+    closed_cal = pd.DatetimeIndex(tse_days_between(first.date(), asof_date - timedelta(days=1)))
     if len(closed_cal) < 260:
         raise RuntimeError(f"有效东京交易日不足 260 天（当前 {len(closed_cal)} 天）。")
-
     last_closed_tokyo = closed_cal[-1]
-    if (asof - last_closed_tokyo).days > 6:
-        warnings.append(f"数据陈旧警告：最近已收盘东京交易日为 {last_closed_tokyo.date()}，距今超过 6 天。")
+
+    fetch_hourly = None if offline_raw_dir is not None else (lambda code: _fetch_hourly_closes(symbols[code][0]))
+    recent = closed_cal[-60:]
+    missing_by_code: dict[str, list] = {}
+    for code in clean_etf:
+        s, repaired, missing = repair_missing(code, clean_etf[code], closed_cal, fetch_hourly)
+        clean_etf[code] = s
+        missing_by_code[code] = missing
+        if any(d in recent for d in repaired):
+            warnings.append(f"{code}.T 缺少 {_fmt_days(repaired)} 的日线收盘价，已改用当天最后一根小时线。")
+        if any(d in recent for d in missing):
+            warnings.append(f"{code}.T 缺少 {_fmt_days([d for d in missing if d in recent])} 的收盘价，暂用前一日价格代替。")
+
+    extra = [d for d in clean_etf["1579"].index.intersection(clean_etf["1545"].index)
+             if d >= recent[0] and d <= last_closed_tokyo and d not in closed_cal]
+    if extra:
+        warnings.append(f"交易日历可能有误：{_fmt_days(extra)} 按日历应休市，但有行情。")
 
     # Align foreign closes strictly < asof (06:00 JST US close prior to Tokyo day `asof`)
-    ndx_c = raw_dfs["NDX"]["Close"].astype(float)
-    gcf_c = raw_dfs["GCF"]["Close"].astype(float)
-    fx_c = raw_dfs["USDJPY"]["Close"].astype(float)
+    ndx_c = valid_closes(raw_dfs["NDX"]["Close"])
+    gcf_c = valid_closes(raw_dfs["GCF"]["Close"])
+    fx_c = valid_closes(raw_dfs["USDJPY"]["Close"])
 
-    ndx_al = ndx_c[ndx_c.index < asof].reindex(closed_cal, method="ffill")
-    gcf_al = gcf_c[gcf_c.index < asof].reindex(closed_cal, method="ffill")
-    fx_al = fx_c[fx_c.index < asof].reindex(closed_cal, method="ffill")
+    # Between 00:00 and ~06:00 JST the latest US bar is still trading: it is not a close yet.
+    us_cut = asof
+    if now_jst < us_close_jst(asof_date - timedelta(days=1)):
+        us_cut = asof - timedelta(days=1)
+    foreign_last = {}
+    for name, ser in (("NDX", ndx_c), ("黄金", gcf_c), ("USDJPY", fx_c)):
+        foreign_last[name] = ser[ser.index < us_cut].index.max().date()
+
+    ndx_al = ndx_c[ndx_c.index < us_cut].reindex(closed_cal, method="ffill")
+    gcf_al = gcf_c[gcf_c.index < us_cut].reindex(closed_cal, method="ffill")
+    fx_al = fx_c[fx_c.index < us_cut].reindex(closed_cal, method="ffill")
 
     r_us = (ndx_al * fx_al).pct_change().fillna(0.0) - 0.0022 / 252.0
     r_au = (gcf_al * fx_al).pct_change().fillna(0.0) - 0.0022 / 252.0
@@ -341,8 +497,8 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
     }, index=closed_cal)
 
     # Cross-check 1579 vs 2*N225 on last closed day
-    n225_c = raw_dfs["N225"]["Close"].astype(float)
-    if last_closed_tokyo in n225_c.index and len(closed_cal) >= 2 and closed_cal[-2] in n225_c.index:
+    n225_c = valid_closes(raw_dfs["N225"]["Close"])
+    if last_closed_tokyo not in missing_by_code["1579"] and last_closed_tokyo in n225_c.index and len(closed_cal) >= 2 and closed_cal[-2] in n225_c.index:
         r_jp = float(sig_df["1579"].iloc[-1] / sig_df["1579"].iloc[-2] - 1.0)
         r_n = float(n225_c.loc[last_closed_tokyo] / n225_c.loc[closed_cal[-2]] - 1.0)
         if abs(r_jp - 2.0 * r_n) > 0.04:
@@ -354,11 +510,13 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
         sub = clean_etf[code][clean_etf[code].index <= asof].dropna()
         p_now = float(sub.iloc[-1])
         p_prev = float(sub.iloc[-2]) if len(sub) >= 2 else p_now
-        chg = (p_now / p_prev - 1.0) if p_prev > 0 else 0.0
+        # Only call it a one-day change when the previous row really is the previous trading day.
+        gap = len(tse_days_between(sub.index[-2].date(), sub.index[-1].date())) if len(sub) >= 2 else 0
+        chg = (p_now / p_prev - 1.0) if gap == 2 else None
         latest_prices[code] = {
             "price": round(p_now, 2),
             "date": str(sub.index[-1].date()),
-            "chg_1d": round(chg, 6),
+            "chg_1d": None if chg is None else round(chg, 6),
         }
 
     next_info_A = compute_next_rebal_info(asof_date, "A")
@@ -370,6 +528,9 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
         "A_1458": {"label": "方案 A · 300万+版 (1458 + 1545 + 314A)", "mode": "A", "jp": "1458", "us": "1545", "next": next_info_A},
         "C_1321": {"label": "方案 C · NISA零杠杆 (1321 + 1545 + 314A)", "mode": "C", "jp": "1321", "us": "1545", "next": next_info_C},
     }
+
+    signal_dates = {"A": closed_cal[cal_info["tr_a_idx"]].date(), "B": closed_cal[cal_info["tr_b_idx"]].date()}
+    foreign = {"NDX": ndx_c, "黄金": gcf_c, "USDJPY": fx_c}
 
     presets_out = {}
     for key, sp in presets_spec.items():
@@ -383,12 +544,15 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
         else:
             target_w = dict(tr_a["weights"])
             is_rebal = cal_info["is_rebal_day_C"]
+        used = signal_dates if mode == "A" else {"A": signal_dates["A"]}
+        blockers = find_blockers(used, [jp], missing_by_code, foreign, foreign_last)
         target_cash = round(max(0.0, 1.0 - sum(target_w.values())), 6)
         presets_out[key] = {
             "label": sp["label"],
             "mode": mode,
             "assets": assets,
             "is_rebal_today": is_rebal,
+            "blockers": blockers,
             "next_rebal": sp["next"],
             "target_weights": target_w,
             "target_cash": target_cash,
@@ -396,10 +560,9 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
             "tranche_b": tr_b if mode == "A" else None,
         }
 
-    now_jst = datetime.now(JST)
-    last_us_dt = str(ndx_c[ndx_c.index < asof].index.max().date())
+    last_us_dt = str(foreign_last["NDX"])
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at_jst": now_jst.strftime("%Y-%m-%d %H:%M JST"),
         "asof_date": asof_date.isoformat(),
         "data_source": "offline_cache" if offline_raw_dir else "yahoo_live",
@@ -414,6 +577,11 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None) -> dict:
             "is_tranche_b_day": cal_info["is_tranche_b_day"],
             "tranche_b_label": cal_info["tr_b_label"],
         },
+        "rebal_schedule": rebalance_schedule(asof_date),
+        "tse_closed_weekdays": [
+            d.isoformat() for d in (asof_date + timedelta(days=i) for i in range(-40, 400))
+            if d.weekday() < 5 and not is_tse_trading_day(d)
+        ],
         "warnings": warnings,
         "asset_meta": ASSET_META,
         "latest_prices": latest_prices,
