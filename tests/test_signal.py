@@ -130,6 +130,21 @@ def test_repair_uses_hourly_but_rejects_jumps():
     assert s2.loc[days[2]] == 615 and fixed == [days[2]] and miss == [days[3]]
 
 
+def test_missing_us_day_is_reported(raw):
+    """2026-12-23: Yahoo returned a null NDX close for 12-22 and nothing was said."""
+    def edit(fr):
+        fr["NDX"].loc[T("2026-12-22"), "Close"] = np.nan
+    p = raw(date(2026, 12, 23), edit=edit)
+    assert any("NDX" in w and "12-22" in w for w in p["warnings"]) and p["presets"]["A_1579"]["blockers"] == []
+
+
+def test_us_hourly_close_needs_the_final_hour():
+    def day(d, hours):
+        return pd.Series(range(len(hours)), index=pd.DatetimeIndex([f"{d} {h}:30" for h in hours]).tz_localize("America/New_York"))
+    s = u.last_us_bar(pd.concat([day("2026-12-22", [9, 14, 15]), day("2026-12-23", [9, 14]), day("2026-12-24", [9, 12]), day("2026-12-28", [14, 15, 19])]))
+    assert {str(k.date()): v for k, v in s.items()} == {"2026-12-22": 2, "2026-12-24": 1, "2026-12-28": 1}
+
+
 def test_schedule_and_calendars():
     ev = {e["date"]: e for e in u.rebalance_schedule(date(2026, 12, 23))}
     assert ev["2027-01-04"]["signal_date"] == "2026-12-30"

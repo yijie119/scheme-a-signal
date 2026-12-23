@@ -117,6 +117,15 @@ def last_nyse_day(on_or_before: date) -> date:
     return d
 
 
+def nyse_days_between(start: date, end: date) -> list[date]:
+    return [d.date() for d in pd.bdate_range(start, end) if d.date() not in nyse_holidays(d.year)]
+
+
+def is_nyse_early_close(d: date) -> bool:
+    """Sessions that end at 13:00 New York time."""
+    return (d.month, d.day) in ((7, 3), (12, 24)) or d == _nth_weekday(d.year, 11, 3, 4) + timedelta(days=1)
+
+
 def us_close_jst(d: date) -> datetime:
     """JST moment at which the US cash session dated `d` is over."""
     from zoneinfo import ZoneInfo
@@ -231,6 +240,28 @@ def _fetch_hourly_closes(symbol: str) -> pd.Series:
     ok = pd.Series(idx.hour, index=idx.tz_localize(None).normalize()).groupby(level=0).max() >= 15
     last = pd.Series(s.to_numpy(), index=idx.tz_localize(None).normalize()).groupby(level=0).last()
     return last[ok.reindex(last.index)]
+
+
+def _fetch_us_hourly_closes(symbol: str) -> pd.Series:
+    """Last regular-session hourly price of each recent New York day; repairs missing US daily bars."""
+    import yfinance as yf
+
+    df = yf.Ticker(symbol).history(period="1mo", interval="60m", auto_adjust=False)
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    return last_us_bar(df["Close"].dropna())
+
+
+def last_us_bar(s: pd.Series) -> pd.Series:
+    """Closing price per New York day from hourly bars, only for days whose final hour is present."""
+    idx = pd.to_datetime(s.index).tz_convert("America/New_York")
+    out = {}
+    for day, g in pd.Series(s.to_numpy(), index=idx).groupby(idx.date):
+        final = 12 if is_nyse_early_close(day) else 15
+        g = g[g.index.hour <= final]
+        if len(g) and g.index[-1].hour == final:
+            out[pd.Timestamp(day)] = float(g.iloc[-1])
+    return pd.Series(out, dtype=float)
 
 
 def valid_closes(s: pd.Series) -> pd.Series:
@@ -497,6 +528,22 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime |
     us_cut = asof
     if now_jst < us_close_jst(asof_date - timedelta(days=1)):
         us_cut = asof - timedelta(days=1)
+    us_last = us_cut.date() - timedelta(days=1)
+    for name, key in (("NDX", "NDX"), ("黄金", "GCF")):
+        ser = ndx_c if key == "NDX" else gcf_c
+        ser = ser[ser.index < us_cut]
+        want = pd.DatetimeIndex(nyse_days_between(ser.index[0].date(), us_last))
+        fetch_us = None if offline_raw_dir is not None else (lambda k: _fetch_us_hourly_closes(symbols[k][0]))
+        # Older gaps cannot be repaired (hourly history is one month) and matter little: check recent days only.
+        ser, repaired, missing = repair_missing(key, ser, want[-20:], fetch_us)
+        if repaired:
+            notes.append(f"{name} 缺少 {_fmt_days(repaired)} 的美股日线，已用收盘前最后一根小时线补上" + ("（与正式结算价可能差到约 2%）" if key == "GCF" else ""))
+        if missing:
+            warnings.append(f"{name} 缺少 {_fmt_days(missing)} 的美国收盘价，暂用前一日价格代替。")
+        if key == "NDX":
+            ndx_c = ser
+        else:
+            gcf_c = ser
     foreign_last = {}
     for name, ser in (("NDX", ndx_c), ("黄金", gcf_c), ("USDJPY", fx_c)):
         foreign_last[name] = ser[ser.index < us_cut].index.max().date()
