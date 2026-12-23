@@ -33,6 +33,7 @@ TAX = 0.20315
 @dataclass(frozen=True)
 class Params:
     horizons: tuple = (63, 126, 252)
+    blend: tuple = ()           # further horizon sets; their targets are averaged with the first
     rv_window: int = 60
     rv_floor: float = 0.05
     top: int = 2
@@ -90,6 +91,8 @@ def load_market(jp: str = "1579", lev: float = 2.0, jp_fee: float = 0.0099, real
 
 def tranche_weights(close: np.ndarray, i: int, p: Params, lev: tuple = (True, False, False)) -> np.ndarray:
     """Target weights of one tranche from closes up to and including row i."""
+    if p.blend:
+        return np.mean([tranche_weights(close, i, replace(p, horizons=h, blend=()), lev) for h in (p.horizons, *p.blend)], axis=0)
     n = close.shape[1]
     lev = np.asarray(lev)
     mom = np.mean([close[i] / close[i - h] - 1 for h in p.horizons], axis=0)
@@ -184,7 +187,7 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
     for i in range(len(m.days)):
         k = k + 1 if i and ym[i] == ym[i - 1] else 1
         td[i] = k
-    need = max(max(p.horizons), p.rv_window)
+    need = max(*p.horizons, *(h for b in p.blend for h in b), p.rv_window)
     # Latest signal of every tranche already in force at the start (as a new user would see).
     tw = {}
     for d in p.tranche_days:

@@ -19,6 +19,8 @@ DEFAULT_OUT = ROOT / "docs" / "signal_latest.json"
 
 HORIZONS = (63, 126, 252)
 CAP_LEV = 0.50
+# From this rebalance day Scheme A averages the 3/6/12-month and the 12-month signal (research/RESULTS.md).
+BLEND_FROM = date(2027, 1, 4)
 
 ASSET_META = {
     "1579": {"yf": "1579.T", "raw": "1579", "name": "日経ブル2倍(1579)", "short": "日股 2x", "lot": 10, "is_lev": True, "fee": "0.99%"},
@@ -306,60 +308,65 @@ def _sanitize_etf_series(code: str, df: pd.DataFrame) -> tuple[pd.Series, list[s
     return s, warnings
 
 
-def compute_single_tranche(sig_df: pd.DataFrame, signal_idx: int, jp_code: str, us_code: str) -> dict:
+def _weights_for(assets: list[str], jp_code: str, mom: dict, rv: dict) -> tuple[list[str], list[str], dict]:
+    """Rank by momentum / volatility, keep the positive ones of the top 2, weight by 1 / volatility."""
+    ranked = sorted(assets, key=lambda a: mom[a] / max(rv[a], 0.05), reverse=True)
+    sel = [a for a in ranked[:2] if mom[a] > 0.0]
+    cap_jp = CAP_LEV if ASSET_META[jp_code]["is_lev"] else 1.0
+    w = {a: 0.0 for a in assets}
+    if len(sel) == 2:
+        inv = {a: 1.0 / max(rv[a], 0.05) for a in sel}
+        for a in sel:
+            w[a] = inv[a] / sum(inv.values())
+        if w[jp_code] > cap_jp:
+            other = [a for a in sel if a != jp_code][0]
+            w[other] += w[jp_code] - cap_jp
+            w[jp_code] = cap_jp
+    elif len(sel) == 1:
+        w[sel[0]] = min(0.50, cap_jp) if sel[0] == jp_code else 0.50
+    return ranked, sel, w
+
+
+def compute_single_tranche(sig_df: pd.DataFrame, signal_idx: int, jp_code: str, us_code: str, blend: bool = False) -> dict:
+    """Target of one tranche. With `blend`, half follows the 3/6/12-month signal and half the 12-month one."""
     assets = [jp_code, us_code, "314A"]
     sub = sig_df[assets].iloc[: signal_idx + 1]
-    sig_date = sub.index[-1]
+    ret = {a: [float(sub[a].iloc[-1] / sub[a].iloc[-1 - h] - 1.0) for h in HORIZONS] for a in assets}
+    rv = {a: float(sub[a].pct_change().iloc[-60:].std(ddof=1) * np.sqrt(252.0)) for a in assets}
+    mom = {a: sum(ret[a]) / 3.0 for a in assets}
+    mom12 = {a: ret[a][-1] for a in assets}
 
-    metrics = {}
-    for a in assets:
-        s = sub[a]
-        r63 = float(s.iloc[-1] / s.iloc[-1 - 63] - 1.0)
-        r126 = float(s.iloc[-1] / s.iloc[-1 - 126] - 1.0)
-        r252 = float(s.iloc[-1] / s.iloc[-1 - 252] - 1.0)
-        mom = (r63 + r126 + r252) / 3.0
-        rv60 = float(s.pct_change().iloc[-60:].std(ddof=1) * np.sqrt(252.0))
-        score = mom / max(rv60, 0.05)
-        metrics[a] = {
-            "r63": round(r63, 6),
-            "r126": round(r126, 6),
-            "r252": round(r252, 6),
-            "mom": round(mom, 6),
-            "rv60": round(rv60, 6),
-            "score": round(score, 6),
-        }
+    ranked, sel, w = _weights_for(assets, jp_code, mom, rv)
+    top2, parts = ranked[:2], None
+    if blend:
+        ranked12, sel12, w12 = _weights_for(assets, jp_code, mom12, rv)
+        parts = [
+            {"name": "3/6/12个月", "ranked": ranked, "positive": sel, "weights": {a: round(w[a], 6) for a in assets}},
+            {"name": "12个月", "ranked": ranked12, "positive": sel12, "weights": {a: round(w12[a], 6) for a in assets}},
+        ]
+        w = {a: (w[a] + w12[a]) / 2 for a in assets}
+        sel = [a for a in ranked if w[a] > 0]
 
-    ranked = sorted(assets, key=lambda x: metrics[x]["score"], reverse=True)
-    top2 = ranked[:2]
-    pos_sel = [a for a in top2 if metrics[a]["mom"] > 0.0]
-
-    cap_jp = CAP_LEV if ASSET_META[jp_code]["is_lev"] else 1.0
-    weights = {a: 0.0 for a in assets}
-
-    if len(pos_sel) == 2:
-        inv_v = {a: 1.0 / max(metrics[a]["rv60"], 0.05) for a in pos_sel}
-        tot_iv = sum(inv_v.values())
-        for a in pos_sel:
-            weights[a] = inv_v[a] / tot_iv
-        if weights[jp_code] > cap_jp:
-            excess = weights[jp_code] - cap_jp
-            weights[jp_code] = cap_jp
-            other = [a for a in pos_sel if a != jp_code][0]
-            weights[other] += excess
-    elif len(pos_sel) == 1:
-        a = pos_sel[0]
-        weights[a] = min(0.50, cap_jp) if a == jp_code else 0.50
-
-    weights = {a: round(weights[a], 6) for a in assets}
-    cash_w = round(max(0.0, 1.0 - sum(weights.values())), 6)
+    weights = {a: round(w[a], 6) for a in assets}
     return {
-        "signal_date": str(sig_date.date()),
+        "signal_date": str(sub.index[-1].date()),
         "ranked": ranked,
         "top2": top2,
-        "positive": pos_sel,
+        "positive": sel,
         "weights": weights,
-        "cash_weight": cash_w,
-        "metrics": metrics,
+        "cash_weight": round(max(0.0, 1.0 - sum(weights.values())), 6),
+        "parts": parts,
+        "metrics": {
+            a: {
+                "r63": round(ret[a][0], 6),
+                "r126": round(ret[a][1], 6),
+                "r252": round(ret[a][2], 6),
+                "mom": round(mom[a], 6),
+                "rv60": round(rv[a], 6),
+                "score": round(mom[a] / max(rv[a], 0.05), 6),
+            }
+            for a in assets
+        },
     }
 
 
@@ -549,8 +556,9 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime |
     for key, sp in presets_spec.items():
         jp, us, mode = sp["jp"], sp["us"], sp["mode"]
         assets = [jp, us, "314A"]
-        tr_a = compute_single_tranche(sig_df, cal_info["tr_a_idx"], jp, us)
-        tr_b = compute_single_tranche(sig_df, cal_info["tr_b_idx"], jp, us)
+        blend = mode == "A" and asof_date >= BLEND_FROM
+        tr_a = compute_single_tranche(sig_df, cal_info["tr_a_idx"], jp, us, blend)
+        tr_b = compute_single_tranche(sig_df, cal_info["tr_b_idx"], jp, us, blend)
         if mode == "A":
             target_w = {a: round(0.5 * tr_a["weights"][a] + 0.5 * tr_b["weights"][a], 6) for a in assets}
             is_rebal = cal_info["is_rebal_day_A"]
@@ -563,6 +571,7 @@ def build_payload(asof_date: date, offline_raw_dir: Path | None, now: datetime |
         presets_out[key] = {
             "label": sp["label"],
             "mode": mode,
+            "signal_rule": "blend" if blend else "3/6/12",
             "assets": assets,
             "is_rebal_today": is_rebal,
             "blockers": blockers,

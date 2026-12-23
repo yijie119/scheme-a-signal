@@ -714,6 +714,7 @@
         <span class="small-muted">展开 ▾</span>
       </summary>
       <div style="margin-top:10px;">
+        <p class="small-muted" style="margin:0 0 8px;">⚠️ 这是 2026-11-25 的旧版图。从 2027-01-04 起，方案 A 改为「3/6/12 个月动量」和「12 个月动量」两种信号各占一半；其余选股、配权和下单规则不变。图中的更新时间（07:30）和「加密」同步的说法也已过时。</p>
         <a href="./scheme_a_logic_flowchart_a4.png" target="_blank" rel="noopener" style="display:block;border-radius:10px;overflow:hidden;border:1px solid #cbd5e1;background:#f8fafc;">
           <img src="./scheme_a_logic_flowchart_a4.png" loading="lazy" alt="方案 A 算法逻辑与实盘操作全流程图" style="width:100%;height:auto;display:block;" />
         </a>
@@ -981,7 +982,8 @@
         <table class="tr-table num">
           <thead><tr><th>代码</th><th>3M</th><th>6M</th><th>12M</th><th>复合M</th><th>RV60</th><th>权重</th></tr></thead>
           <tbody>${rows}</tbody>
-        </table>`;
+        </table>` + (tr.parts ? `<div class="small-muted" style="margin:4px 0 8px;">权重 = 两种信号各占一半：${tr.parts.map((q) =>
+          `${q.name} → ${assets.filter((a) => q.weights[a] > 0).map((a) => `${a} ${(q.weights[a] * 100).toFixed(1)}%`).join("，") || "全部现金"}`).join("；")}</div>` : "");
     };
     $("trancheTables").innerHTML =
       mkTr("切片 A（上月末收盘）", p.tranche_a) +

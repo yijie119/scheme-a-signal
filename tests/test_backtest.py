@@ -30,6 +30,18 @@ def test_weights_match_live_script(market):
         assert bt.tranche_weights(market.close, i, bt.Params()) == pytest.approx(list(live.values()), abs=2e-6)
 
 
+def test_blend_matches_live_script(market):
+    """The rule that goes live equals the rule that was backtested."""
+    df = pd.DataFrame(market.close, index=market.days, columns=["1579", "1545", "314A"])
+    p, moved = bt.Params(blend=((252,),)), 0
+    for i in range(300, len(df), 41):
+        t = u.compute_single_tranche(df, i, "1579", "1545", blend=True)
+        assert bt.tranche_weights(market.close, i, p) == pytest.approx(list(t["weights"].values()), abs=2e-6)
+        assert sum(t["weights"].values()) + t["cash_weight"] == pytest.approx(1, abs=2e-6)
+        moved += t["parts"][0]["weights"] != t["parts"][1]["weights"]
+    assert moved > 5
+
+
 def test_no_lookahead(market):
     """Changing prices after day k must not change any target decided up to k."""
     a = bt.run(market, bt.Params(), "2012-01-04").targets

@@ -16,12 +16,7 @@ LIVE, SLOW = bt.Params(), bt.Params(horizons=(252,))
 
 def blend(m, a, b):
     """Average the targets of the two signals before the 8 % band is applied."""
-    base = bt.tranche_weights
-    bt.tranche_weights = lambda c, i, p, lev: (base(c, i, LIVE, lev) + base(c, i, SLOW, lev)) / 2
-    try:
-        return bt.run(m, LIVE, a, b)
-    finally:
-        bt.tranche_weights = base
+    return bt.run(m, bt.replace(LIVE, blend=(SLOW.horizons,)), a, b)
 
 
 def hold(name, a, b):

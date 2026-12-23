@@ -106,6 +106,23 @@ def test_no_lookahead(raw):
         assert a["presets"][k]["target_weights"] == b["presets"][k]["target_weights"]
 
 
+def test_blend_starts_on_its_date_and_only_for_scheme_a(raw):
+    def later(fr):  # extend every file into January
+        for k, f in fr.items():
+            last = f.iloc[-1]
+            for d in ("2027-01-04", "2027-01-05"):
+                f.loc[T(d)] = last
+    before, after = raw(date(2026, 12, 30), edit=later), raw(date(2027, 1, 4), edit=later)
+    assert before["presets"]["A_1579"]["signal_rule"] == "3/6/12" and before["presets"]["A_1579"]["tranche_a"]["parts"] is None
+    for k in ("A_1579", "A_1458"):
+        p = after["presets"][k]
+        assert p["signal_rule"] == "blend" and p["is_rebal_today"] and p["tranche_a"]["signal_date"] == "2026-12-30"
+        for a in p["assets"]:
+            want = sum(q["weights"][a] for tr in ("tranche_a", "tranche_b") for q in p[tr]["parts"]) / 4
+            assert p["target_weights"][a] == pytest.approx(want, abs=3e-6)
+    assert after["presets"]["C_1321"]["signal_rule"] == "3/6/12" and after["presets"]["C_1321"]["tranche_a"]["parts"] is None
+
+
 def test_repair_uses_hourly_but_rejects_jumps():
     days = pd.DatetimeIndex(["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"])
     s = pd.Series([600.0, 608.0], index=days[:2])

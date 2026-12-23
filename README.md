@@ -51,4 +51,5 @@ python research/fetch_data.py                              # 下载行情到 res
 python research/study.py && python research/challenge.py    # 参数稳健性、候选方案检验
 ```
 - `scripts/update_signal.py` 计算信号；`docs/logic.js` 计算订单和调仓日；`research/backtest.py` 是税后回测引擎。测试会核对三者用的是同一套规则。
+- 方案 A 从 2027-01-04 起改用「3/6/12 个月」和「12 个月」两种动量信号各占一半；流程图图片仍是旧版。
 - 回测结果见 [research/RESULTS.md](research/RESULTS.md)。
