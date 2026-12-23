@@ -86,7 +86,7 @@ def test_tax_ledger_by_hand(monkeypatch):
     m.morning[down:, 0] = 1.0
     # Hold from the start, sell at 2.0, buy back at 2.0, sell at 1.0: all within one calendar year.
     hold = lambda i: i < up or again <= i < down  # noqa: E731
-    monkeypatch.setattr(bt, "tranche_weights", lambda c, i, p: np.array([1.0 if hold(i + 1) else 0.0, 0, 0]))
+    monkeypatch.setattr(bt, "tranche_weights", lambda c, i, p, lev: np.array([1.0 if hold(i + 1) else 0.0, 0, 0]))
     r = bt.run(m, bt.Params(tranche_days=(1,), cost=0.0), str(days[i0].date()))
     after_sale = 1e6 + 1e6 * (1 - bt.TAX)
     assert r.equity.loc[days[up]] == pytest.approx(after_sale)

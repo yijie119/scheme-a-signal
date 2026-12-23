@@ -36,8 +36,9 @@ class Params:
     rv_window: int = 60
     rv_floor: float = 0.05
     top: int = 2
-    cap_jp: float = 0.50
+    cap_jp: float = 0.50        # cap on each 2x ETF inside one tranche
     solo: float = 0.50          # weight when only one asset qualifies
+    mode: str = "rank"          # "rank": top N by score; "each": every asset has its own 1/N slot
     tranche_days: tuple = (1, 11)
     band: float = 0.08
     vol_cap: float | None = None  # cap on the target portfolio's 60-day volatility
@@ -52,6 +53,12 @@ class Market:
     days: pd.DatetimeIndex
     close: np.ndarray    # signal value at Tokyo day t (US legs: after the US close dated t)
     morning: np.ndarray  # tradable value on the morning of day t
+    names: tuple = ASSETS
+    lev: tuple = (True, False, False)
+
+    def pick(self, *names: str) -> "Market":
+        k = [self.names.index(n) for n in names]
+        return Market(self.days, self.close[:, k], self.morning[:, k], names, tuple(self.lev[i] for i in k))
 
 
 def load_market(jp: str = "1579", lev: float = 2.0, jp_fee: float = 0.0099, real_etf: bool = True, data: Path = DATA) -> Market:
@@ -81,23 +88,31 @@ def load_market(jp: str = "1579", lev: float = 2.0, jp_fee: float = 0.0099, real
     return Market(days, close, morning)
 
 
-def tranche_weights(close: np.ndarray, i: int, p: Params) -> np.ndarray:
+def tranche_weights(close: np.ndarray, i: int, p: Params, lev: tuple = (True, False, False)) -> np.ndarray:
     """Target weights of one tranche from closes up to and including row i."""
+    n = close.shape[1]
+    lev = np.asarray(lev)
     mom = np.mean([close[i] / close[i - h] - 1 for h in p.horizons], axis=0)
     win = close[i - p.rv_window:i + 1]
     rets = win[1:] / win[:-1] - 1
     rv = np.maximum(rets.std(axis=0, ddof=1) * np.sqrt(252), p.rv_floor)
-    sel = [a for a in np.argsort(-mom / rv, kind="stable")[: p.top] if mom[a] > 0]
-    w = np.zeros(3)
-    if len(sel) == 1:
-        w[sel[0]] = min(p.solo, p.cap_jp) if sel[0] == 0 else p.solo
-    elif sel:
+    w = np.zeros(n)
+    if p.mode == "each":
+        sel = [a for a in range(n) if mom[a] > 0]
+        gross = len(sel) / n
+    else:
+        sel = [a for a in np.argsort(-mom / rv, kind="stable")[: p.top] if mom[a] > 0]
+        gross = p.solo if len(sel) == 1 else 1.0
+    if sel:
         w[sel] = 1 / rv[sel]
-        w /= w.sum()
-        if w[0] > p.cap_jp:
-            others = [a for a in sel if a != 0]
-            extra, w[0] = w[0] - p.cap_jp, p.cap_jp
-            w[others] += extra * w[others] / w[others].sum()
+        w *= gross / w.sum()
+        over = lev & (w > p.cap_jp)
+        if over.any():
+            extra = (w[over] - p.cap_jp).sum()
+            w[over] = p.cap_jp
+            others = [a for a in sel if not lev[a]]
+            if len(sel) > 1 and others:
+                w[others] += extra * w[others] / w[others].sum()
     if p.vol_cap and w.sum() > 0:
         vol = float(np.sqrt(w @ np.cov(rets.T) @ w * 252))
         w *= min(1.0, p.vol_cap / vol)
@@ -109,9 +124,9 @@ def plan(target: np.ndarray, pos: np.ndarray, px: np.ndarray, cash: float, tax_o
     val = pos * px
     eq = cash + val.sum()
     diff = target - val / eq
-    sell = np.zeros(3)
+    sell = np.zeros(len(px))
     buy = []
-    for a in range(3):
+    for a in range(len(px)):
         if target[a] <= 1e-9 and pos[a] > 0:
             sell[a] = pos[a]
         elif pos[a] == 0 and target[a] > 1e-6:
@@ -128,12 +143,12 @@ def plan(target: np.ndarray, pos: np.ndarray, px: np.ndarray, cash: float, tax_o
     excess = max(0.0, cash2 - tcash * eq2)
     idle = []
     if excess / eq2 >= 0.03 and excess >= 20000:
-        idle = [a for a in range(3) if a not in buy and sell[a] == 0 and target[a] > 1e-6 and target[a] * eq2 > val[a]]
+        idle = [a for a in range(len(px)) if a not in buy and sell[a] == 0 and target[a] > 1e-6 and target[a] * eq2 > val[a]]
     cand = buy + idle
-    want = np.zeros(3)
+    want = np.zeros(len(px))
     want[cand] = np.maximum(0.0, target[cand] * eq2 - val[cand])
     if want.sum() <= 0 or cash2 <= 0:
-        return sell, np.zeros(3)
+        return sell, np.zeros(len(px))
     scale = min(1.0, cash2 / want.sum())
     if idle and len(idle) == len(cand) and tcash > 1e-6:
         scale = min(scale, excess / want.sum())
@@ -174,9 +189,10 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
     tw = {}
     for d in p.tranche_days:
         i = next(i for i in range(i0, need, -1) if td[i] == d)
-        tw[d] = tranche_weights(m.close, i - 1, p)
+        tw[d] = tranche_weights(m.close, i - 1, p, m.lev)
 
-    pos, cost, cash = np.zeros(3), np.zeros(3), capital
+    n = m.close.shape[1]
+    pos, cost, cash = np.zeros(n), np.zeros(n), capital
     year, ytd, paid, pool = m.days[i0].year, 0.0, 0.0, []
     eq = np.empty(i1 - i0)
     orders, turn, pending, hist = 0, 0.0, [], []
@@ -196,7 +212,7 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
                             cash += u * p.tax
             year, ytd, paid = m.days[i].year, 0.0, 0.0
         if td[i] in tw:
-            tw[td[i]] = tranche_weights(m.close, i - 1, p)
+            tw[td[i]] = tranche_weights(m.close, i - 1, p, m.lev)
             pending.append(i + p.delay)
         if i == i0 or i in pending:
             target = np.mean(list(tw.values()), axis=0)
@@ -229,11 +245,51 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
     gain = float((pos * (px * (1 - p.cost) - cost)).sum())
     final = cash + float((pos * px).sum()) * (1 - p.cost) - (p.tax * max(0.0, ytd + gain) - paid)
     e = pd.Series(eq, index=m.days[i0:i1])
-    return Result(e, final, orders, turn, pd.DataFrame(hist, columns=["day", *ASSETS]).set_index("day"))
+    return Result(e, final, orders, turn, pd.DataFrame(hist, columns=["day", *m.names]).set_index("day"))
 
 
 def eq_now(cash, pos, px):
     return float(cash + (pos * px).sum())
+
+
+def load_wide(data: Path = DATA) -> Market:
+    """The live three assets plus proxies with enough history for other liquid Tokyo ETFs."""
+    m2, m1 = load_market(data=data), load_market("1321", 1.0, 0.0012, data=data)
+    d = m2.days
+
+    def rd(name):
+        return pd.read_csv(data / f"{name}.csv", parse_dates=["Date"], index_col="Date").sort_index()
+
+    def on_tokyo(x: pd.Series) -> pd.Series:
+        return x.reindex(d.union(x.index)).ffill().reindex(d)
+
+    def level(name, div=False):
+        f = rd(name)
+        c = valid_closes(f["Close"])
+        if not div:
+            return c
+        # US withholding 10 % and Japanese 20.315 % are taken from every distribution.
+        dv = f["Dividends"].reindex(c.index).fillna(0.0) * 0.9 * (1 - TAX)
+        return ((c + dv) / c.shift(1)).fillna(1.0).cumprod()
+
+    fx = on_tokyo(level("USDJPY"))
+    rf = on_tokyo(level("IRX").clip(lower=0) / 100) / 245
+
+    def yen(name, fee, div=False):
+        return (on_tokyo(level(name, div)) * fx).pct_change().fillna(0.0) - fee / 245
+
+    def hedged(name, k, fee, div=False):
+        r = on_tokyo(level(name, div)).pct_change().fillna(0.0)
+        return k * (r - rf) - fee / 245
+
+    extra = {
+        "SPX": (yen("VFINX", 0.0007, True), False), "SOX": (yen("SOX", 0.0041), False), "AG": (yen("SIF", 0.0054), False),
+        "NDX2": (hedged("NDX", 2.0, 0.0088), True), "TLT": (hedged("VUSTX", 1.0, 0.0015, True), False),
+    }
+    cl = np.column_stack([(1 + r).cumprod() for r, _ in extra.values()])
+    mo = np.vstack([cl[:1], cl[:-1]])
+    return Market(d, np.hstack([m2.close, m1.close[:, :1], cl]), np.hstack([m2.morning, m1.morning[:, :1], mo]),
+                  ("JP2", "NDX", "AU", "JP1", *extra), (True, False, False, False, *(v for _, v in extra.values())))
 
 
 def summary(m: Market, p: Params, start: str, end: str | None = None) -> dict:
