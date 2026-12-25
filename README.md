@@ -49,6 +49,7 @@ pip install -r requirements.txt pytest
 python -m pytest -q tests && node --test tests/*.test.js   # 测试
 python research/fetch_data.py                              # 下载行情到 research/data（不提交）
 python research/study.py && python research/challenge.py    # 参数稳健性、候选方案检验
+python research/t_trading.py                              # 半仓 1579 + 半仓做T 的可行性
 ```
 - `scripts/update_signal.py` 计算信号；`docs/logic.js` 计算订单和调仓日；`research/backtest.py` 是税后回测引擎。测试会核对三者用的是同一套规则。
 - 方案 A 从 2027-01-04 起改用「3/6/12 个月」和「12 个月」两种动量信号各占一半。
