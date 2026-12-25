@@ -51,5 +51,6 @@ python research/fetch_data.py                              # 下载行情到 res
 python research/study.py && python research/challenge.py    # 参数稳健性、候选方案检验
 ```
 - `scripts/update_signal.py` 计算信号；`docs/logic.js` 计算订单和调仓日；`research/backtest.py` 是税后回测引擎。测试会核对三者用的是同一套规则。
-- 方案 A 从 2027-01-04 起改用「3/6/12 个月」和「12 个月」两种动量信号各占一半；流程图图片仍是旧版。
+- 方案 A 从 2027-01-04 起改用「3/6/12 个月」和「12 个月」两种动量信号各占一半。
+- A4 流程图每个版本一张：`docs/scheme_a_logic_flowchart_a4_<版本键>.png`（`A_1579` / `A_1458` / `C_1321`），由 `scripts/generate_flowchart_a4.py` 生成，每次部署前按最新信号重新生成，1 月 4 日起会自动换成新规则的图。直链例如 `https://yijie119.github.io/scheme-a-signal/scheme_a_logic_flowchart_a4_A_1579.png`。
 - 回测结果见 [research/RESULTS.md](research/RESULTS.md)。
