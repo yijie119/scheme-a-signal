@@ -165,6 +165,7 @@ class Result:
     orders: int
     turnover: float
     targets: pd.DataFrame
+    holdings: pd.DataFrame | None = None  # value of each asset and "cash" on every morning, after that day's trades
 
     def cagr(self) -> float:
         yrs = (self.equity.index[-1] - self.equity.index[0]).days / 365.25
@@ -198,6 +199,7 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
     pos, cost, cash = np.zeros(n), np.zeros(n), capital
     year, ytd, paid, pool = m.days[i0].year, 0.0, 0.0, []
     eq = np.empty(i1 - i0)
+    held = np.empty((i1 - i0, n + 1))
     orders, turn, pending, hist = 0, 0.0, [], []
 
     for i in range(i0, i1):
@@ -244,11 +246,13 @@ def run(m: Market, p: Params, start: str, end: str | None = None, capital: float
             orders += int((sell > 0).sum() + (buy > 0).sum())
             turn += float(((sell + buy) * px).sum()) / eq_now(cash, pos, px)
         eq[i - i0] = eq_now(cash, pos, px)
+        held[i - i0] = [*(pos * px), cash]
 
     gain = float((pos * (px * (1 - p.cost) - cost)).sum())
     final = cash + float((pos * px).sum()) * (1 - p.cost) - (p.tax * max(0.0, ytd + gain) - paid)
     e = pd.Series(eq, index=m.days[i0:i1])
-    return Result(e, final, orders, turn, pd.DataFrame(hist, columns=["day", *m.names]).set_index("day"))
+    return Result(e, final, orders, turn, pd.DataFrame(hist, columns=["day", *m.names]).set_index("day"),
+                  pd.DataFrame(held, index=e.index, columns=[*m.names, "cash"]))
 
 
 def eq_now(cash, pos, px):

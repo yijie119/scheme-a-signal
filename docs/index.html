@@ -98,6 +98,7 @@
       flex-shrink: 0;
     }
     .icon-btn:active { background: rgba(255,255,255,0.26); }
+    .icon-btn[hidden] { display: none; }
 
     .status-banner {
       border-radius: 12px;
@@ -618,6 +619,7 @@
       -webkit-overflow-scrolling: touch;
     }
     .viewer-body img { display: block; max-width: none; height: auto; margin: 0 auto; }
+    .viewer-body iframe { display: block; width: 100%; height: 100%; border: 0; background: #f1f5f9; }
 
     .log-row {
       border-top: 1px solid #f1f5f9;
@@ -766,7 +768,7 @@
     </div>
   </div>
 
-  <!-- ALGORITHM FLOWCHART REFERENCE -->
+  <!-- ALGORITHM FLOWCHART & BACKTEST CHART -->
   <div class="card">
     <details id="flowchartDetails">
       <summary style="font-size:14.5px;font-weight:800;cursor:pointer;display:flex;justify-content:space-between;align-items:center;list-style:none;">
@@ -781,6 +783,7 @@
           <button class="btn btn-primary" id="btnFlowZoom" type="button" style="padding:9px;font-size:12.5px;">🔍 全屏缩放查看</button>
           <button class="btn btn-outline" id="btnFlowSave" type="button" style="padding:9px;font-size:12.5px;">⬇️ 保存 A4 原图</button>
         </div>
+        <button class="btn btn-secondary btn-full" id="btnBacktest" type="button" style="margin-top:8px;padding:9px;font-size:12.5px;">📊 打开交互式净值与持仓回测图（2002 年起）</button>
       </div>
     </details>
   </div>
@@ -858,7 +861,7 @@
   </div>
 </div>
 
-<!-- FULL-SCREEN VIEWER: FLOWCHART -->
+<!-- FULL-SCREEN VIEWER: FLOWCHART & BACKTEST CHART -->
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewerTitle">
   <div class="viewer-bar">
     <button class="icon-btn" id="viewerBack" type="button">‹ 返回</button>
@@ -1532,13 +1535,17 @@
     body.scrollTop += r.top + fy * r.height - y;
   }
 
-  function openViewer(title, img) {
+  function openViewer(title, el) {
+    const isImg = el.tagName === "IMG";
     $("viewerTitle").textContent = title;
-    $("viewerBody").replaceChildren(img);
+    ["viewerOut", "viewerIn", "viewerSave"].forEach((id) => { $(id).hidden = !isImg; });
+    $("viewerBody").replaceChildren(el);
     $("viewer").classList.add("open");
     document.body.style.overflow = "hidden";
-    zoom = 1;
-    img.style.width = `${fitWidth()}px`;
+    if (isImg) {
+      zoom = 1;
+      el.style.width = `${fitWidth()}px`;
+    }
     // 压入一条历史记录，让系统返回手势 / 返回键只关闭查看层，不离开页面
     history.pushState({ viewer: true }, "");
     $("viewerBack").focus({ preventScroll: true });
@@ -1564,6 +1571,15 @@
     img.onerror = () => showToast("流程图加载失败，请联网后重试");
     img.src = flowchartUrl();
     openViewer(`${schemeName()} 流程图`, img);
+  }
+
+  // 由 scripts/generate_backtest_preview.py 生成；带上当前版本，打开时先显示它的持仓
+  function openBacktest() {
+    if (!signalData) return;
+    const frame = document.createElement("iframe");
+    frame.title = "交互式净值与持仓回测图";
+    frame.src = `./backtest_preview.html#${activePresetKey()}`;
+    openViewer("净值与持仓回测图", frame);
   }
 
   // 手机上走系统分享面板（可存到相册）；直接下载在主屏幕 App 里会跳到没有返回键的预览页
@@ -1598,6 +1614,7 @@
     $("btnFlowThumb").addEventListener("click", openFlowchart);
     $("btnFlowZoom").addEventListener("click", openFlowchart);
     $("btnFlowSave").addEventListener("click", saveFlowchart);
+    $("btnBacktest").addEventListener("click", openBacktest);
 
     $("viewerBack").addEventListener("click", goBack);
     window.addEventListener("popstate", closeViewer);
