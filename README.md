@@ -53,4 +53,5 @@ python research/study.py && python research/challenge.py    # 参数稳健性、
 - `scripts/update_signal.py` 计算信号；`docs/logic.js` 计算订单和调仓日；`research/backtest.py` 是税后回测引擎。测试会核对三者用的是同一套规则。
 - 方案 A 从 2027-01-04 起改用「3/6/12 个月」和「12 个月」两种动量信号各占一半。
 - A4 流程图每个版本一张：`docs/scheme_a_logic_flowchart_a4_<版本键>.png`（`A_1579` / `A_1458` / `C_1321`），由 `scripts/generate_flowchart_a4.py` 生成，每次部署前按最新信号重新生成，1 月 4 日起会自动换成新规则的图。直链例如 `https://yijie119.github.io/scheme-a-signal/scheme_a_logic_flowchart_a4_A_1579.png`。
+- 交互式净值与持仓回测图：`docs/backtest_preview.html`，手机页「流程图」卡片里有按钮，直链 `https://yijie119.github.io/scheme-a-signal/backtest_preview.html`。先运行 `research/fetch_data.py`，再运行 `python scripts/generate_backtest_preview.py` 生成。它不随每日信号更新；改了模型，或改了 `generate_flowchart_a4.py` 里的 `METRICS_END` 之后，要重新生成。页面里只有换算成 100 万円的曲线，不含原始行情。
 - 回测结果见 [research/RESULTS.md](research/RESULTS.md)。
